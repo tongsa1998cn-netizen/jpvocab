@@ -25,6 +25,7 @@
   }
 }
 *{box-sizing:border-box}
+html{scrollbar-gutter:stable}   /* 始终给滚动条留位置：翻到答案页内容变长时，页面宽度不变，进度条不会跳 */
 html,body{margin:0;background:var(--bg);color:var(--text);
   font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans","Microsoft YaHei","Yu Gothic UI",sans-serif;}
 button{font:inherit;color:inherit;cursor:pointer}
@@ -81,6 +82,13 @@ section.on{display:flex}
 .speak.sm{width:26px;height:26px;font-size:12px;line-height:26px;vertical-align:middle;margin-left:4px}
 .meaning{font-size:20px;margin-top:10px;font-weight:600}
 .pos{margin-top:12px;display:flex;flex-wrap:wrap;justify-content:center;align-items:center;gap:4px}
+.conjbtn{display:block;margin:10px auto 0;border:0;background:none;color:var(--muted);font-size:13px;cursor:pointer;padding:4px 10px;border-radius:20px}
+.conjbtn:hover{background:var(--btn)}
+.conjbtn kbd{font-size:11px;opacity:.6}
+.conj{margin:8px auto 0;border-collapse:collapse;font-size:14px;text-align:left}
+.conj th{font-weight:normal;color:var(--muted);font-size:12px;padding:3px 14px 3px 0;white-space:nowrap}
+.conj td{padding:3px 0}
+.conj td small{color:var(--muted);font-size:12px;margin-left:8px}
 .pos span{font-size:12px;padding:2px 8px;border-radius:20px;background:var(--btn);color:var(--muted)}
 .pos i{font-style:normal;font-size:12px;color:var(--muted);opacity:.6;margin:0 2px}
 .wl .m small{color:var(--muted);opacity:.8;margin-right:4px}
@@ -282,6 +290,12 @@ try{ DEV = localStorage.getItem('jpvocab_dev') || ''; if(!DEV){ DEV = 'd' + Math
 catch(e){ DEV = 'd' + Math.random().toString(36).slice(2, 10); }
 
 let state = load();
+// 词书里改成原型的动词：把旧词条的学习进度搬到新词条上（新词条已经有进度时保留新的）
+const RENAMED = { 'もまれる|揉まれる':'もむ|揉む', 'やられる|やられる':'やる|やる', 'めぐまれる|恵まれる':'めぐむ|恵む', 'ほうっておく|放っておく':'ほうる|放る' };
+for(const old in RENAMED){
+  const p = state.progress[old];
+  if(p && p.status !== 'new' && !state.progress[RENAMED[old]]) state.progress[RENAMED[old]] = Object.assign({}, p, { t: Date.now() });
+}
 stampChanges();
 function save(){
   stampChanges();
@@ -523,6 +537,7 @@ function act(a){
     if(today() !== S.day){ state.session = newSession(today(), 1); save(); toast('已经是新的一天，已生成今日计划'); }
   }
   else if(a === 'back') goBack();
+  else if(a === 'conj'){ ui.conj = !ui.conj; }
   else if(a === 'speak'){ const w = deck().get(S.cur); if(w) speakWord(w); return; }
   else if(a === 'speakEx'){ const w = deck().get(S.cur); if(w) speak(w.ex); return; }
   else if(a === 'books'){ showTab('library'); return; }
@@ -609,7 +624,7 @@ function renderStudy(){
     h += `<div class="word ${w.kanji === w.kana ? 'kana-only' : ''}">${rubyHtml(w)}</div>`;
     if(ph === 'full'){
       h += `<div class="reading"><button class="speak" data-act="speak" title="读音 (S)">🔊</button><span>读音</span></div>
-            ${posHtml(w)}<div class="meaning">${esc(w.meaning)}</div>`;
+            ${posHtml(w)}<div class="meaning">${esc(w.meaning)}</div>${conjHtml(w)}`;
     }
     if(w.ex){
       h += `<div class="ex"><div class="ex-jp">${exHtml(w)}${ph === 'full' ? ' <button class="speak sm" data-act="speakEx" title="例句发音">🔊</button>' : ''}</div>
@@ -633,6 +648,120 @@ function renderStudy(){
 function posHtml(w){
   if(!w.pos) return '';
   return `<div class="pos">${w.pos.split(' / ').map(p => p.split('·').map(x => `<span>${esc(x)}</span>`).join('')).join('<i>/</i>')}</div>`;
+}
+/* ---------- 动词变形 ---------- */
+// 根据词性推出活用类型，返回 [[名称, 写法, 读音], …]；不是动词时返回 null
+const GODAN = { う:'わいうえお', く:'かきくけこ', ぐ:'がぎぐげご', す:'さしすせそ', つ:'たちつてと', ぬ:'なにぬねの', ぶ:'ばびぶべぼ', む:'まみむめも', る:'らりるれろ' };
+const HONORIFIC = /(なさる|くださる|下さる|おっしゃる|いらっしゃる|ござる)$/;
+function conjugate(w){
+  const pos = w.pos || '';
+  // 每个变形同时作用在写法和读音上：pair(去掉的假名数, 接上的写法, 接上的读音)
+  const W = w.kanji, K = w.kana;
+  const mk = (cut, addW, addK = addW) => [W.slice(0, W.length - cut) + addW, K.slice(0, K.length - cut) + addK];
+  let type = null;
+  if(pos.includes('五段动词')) type = 'godan';
+  else if(pos.includes('一段动词')) type = 'ichidan';
+  else if(pos.includes('カ变动词')) type = 'kuru';
+  else if(pos.includes('サ变动词')) type = 'suru';
+  if(!type) return null;
+  const rows = [];
+  const add = (label, f) => rows.push([label, ...f]);
+  if(type === 'godan'){
+    const u = K.slice(-1), r = GODAN[u];
+    if(!r || W.slice(-1) !== u) return null;
+    const a = r[0], i = r[1], e = r[3], o = r[4];
+    const iku = /行く$/.test(W) || K === 'いく' || K === 'ゆく';
+    const tou = /(問う|請う|乞う)$/.test(W);
+    const te = iku ? 'って' : tou ? 'うて' : { う:'って', つ:'って', る:'って', む:'んで', ぶ:'んで', ぬ:'んで', く:'いて', ぐ:'いで', す:'して' }[u];
+    const ta = te.slice(0, -1) + (te.endsWith('で') ? 'だ' : 'た');
+    const hon = HONORIFIC.test(W);
+    const iStem = hon ? 'い' : i;
+    const nai = K === 'ある' ? null : a + 'な';
+    add('辞书形（原型）', mk(0, ''));
+    add('ます形（礼貌）', mk(1, iStem + 'ます'));
+    add('ない形（否定）', nai ? mk(1, nai + 'い') : ['ない', 'ない']);
+    add('た形（过去）', mk(1, ta));
+    add('なかった（过去否定）', nai ? mk(1, nai + 'かった') : ['なかった', 'なかった']);
+    add('て形', mk(1, te));
+    add('可能形', mk(1, e + 'る'));
+    add('被动形', mk(1, a + 'れる'));
+    add('使役形', mk(1, a + 'せる'));
+    add('使役被动形', mk(1, u === 'す' ? 'させられる' : a + 'される'));
+    add('意志形', mk(1, o + 'う'));
+    add('命令形', mk(1, hon ? 'い' : e));
+    add('禁止形', mk(0, 'な'));
+    add('ば形（假定）', mk(1, e + 'ば'));
+    add('たら形（假定）', mk(1, ta + 'ら'));
+    add('たい形（愿望）', mk(1, iStem + 'たい'));
+  }else if(type === 'ichidan'){
+    if(!K.endsWith('る') || !W.endsWith('る')) return null;
+    add('辞书形（原型）', mk(0, ''));
+    add('ます形（礼貌）', mk(1, 'ます'));
+    add('ない形（否定）', mk(1, 'ない'));
+    add('た形（过去）', mk(1, 'た'));
+    add('なかった（过去否定）', mk(1, 'なかった'));
+    add('て形', mk(1, 'て'));
+    add('可能形', mk(1, 'られる'));
+    add('被动形', mk(1, 'られる'));
+    add('使役形', mk(1, 'させる'));
+    add('使役被动形', mk(1, 'させられる'));
+    add('意志形', mk(1, 'よう'));
+    add('命令形', mk(1, 'ろ'));
+    add('禁止形', mk(0, 'な'));
+    add('ば形（假定）', mk(1, 'れば'));
+    add('たら形（假定）', mk(1, 'たら'));
+    add('たい形（愿望）', mk(1, 'たい'));
+  }else if(type === 'kuru'){
+    if(!K.endsWith('くる')) return null;
+    const pw = W.slice(0, -2), pk = K.slice(0, -2);
+    const kanjiKi = W.endsWith('来る');
+    const f = (kk, tail) => [pw + (kanjiKi ? '来' : kk) + tail, pk + kk + tail];
+    add('辞书形（原型）', [W, K]);
+    add('ます形（礼貌）', f('き', 'ます'));
+    add('ない形（否定）', f('こ', 'ない'));
+    add('た形（过去）', f('き', 'た'));
+    add('なかった（过去否定）', f('こ', 'なかった'));
+    add('て形', f('き', 'て'));
+    add('可能形', f('こ', 'られる'));
+    add('被动形', f('こ', 'られる'));
+    add('使役形', f('こ', 'させる'));
+    add('使役被动形', f('こ', 'させられる'));
+    add('意志形', f('こ', 'よう'));
+    add('命令形', f('こ', 'い'));
+    add('禁止形', f('く', 'るな'));
+    add('ば形（假定）', f('く', 'れば'));
+    add('たら形（假定）', f('き', 'たら'));
+    add('たい形（愿望）', f('き', 'たい'));
+  }else{
+    // サ变：「接する」这种本身带する的，和「勉強」这种名词＋する
+    const own = K.endsWith('する') && W.endsWith('する');
+    const sw = own ? W.slice(0, -2) : W, sk = own ? K.slice(0, -2) : K;
+    const f = tail => [sw + tail, sk + tail];
+    add('辞书形（原型）', f('する'));
+    add('ます形（礼貌）', f('します'));
+    add('ない形（否定）', f('しない'));
+    add('た形（过去）', f('した'));
+    add('なかった（过去否定）', f('しなかった'));
+    add('て形', f('して'));
+    add('可能形', own ? f('することができる') : f('できる'));
+    add('被动形', f('される'));
+    add('使役形', f('させる'));
+    add('使役被动形', f('させられる'));
+    add('意志形', f('しよう'));
+    add('命令形', f('しろ'));
+    add('禁止形', f('するな'));
+    add('ば形（假定）', f('すれば'));
+    add('たら形（假定）', f('したら'));
+    add('たい形（愿望）', f('したい'));
+  }
+  return rows;
+}
+function conjHtml(w){
+  const rows = conjugate(w);
+  if(!rows) return '';
+  if(!ui.conj) return `<button class="conjbtn" data-act="conj">查看全部变形 ▾ <kbd>C</kbd></button>`;
+  return `<button class="conjbtn" data-act="conj">收起变形 ▴ <kbd>C</kbd></button>
+    <table class="conj">${rows.map(([l, a, b]) => `<tr><th>${esc(l)}</th><td>${esc(a)}${a !== b ? `<small>${esc(b)}</small>` : ''}</td></tr>`).join('')}</table>`;
 }
 function resultText(it){
   const r = ui.result;
@@ -854,6 +983,7 @@ document.addEventListener('keydown', e => {
   else if(k === ' ' || k === 'enter') a = 'next';
   else if(k === 'x' && ui.base) a = 'wrong';
   if(k === 's' && ph === 'full') a = 'speak';
+  if(k === 'c' && ph === 'full' && conjugate(deck().get(S.cur) || {})) a = 'conj';
   if(a){ e.preventDefault(); act(a); }
 });
 document.addEventListener('visibilitychange', () => {
